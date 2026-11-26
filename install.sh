@@ -97,8 +97,24 @@ case "${1:-}" in
   down)
     /usr/bin/ip link set ap0 down 2>/dev/null || true
     ;;
+  firewall)
+    if ! /usr/bin/ip link show ap0 >/dev/null 2>&1; then
+      echo "ap0 is not available" >&2
+      exit 1
+    fi
+    upstream=$(/usr/bin/ip route show default 2>/dev/null | /usr/bin/awk 'NR == 1 { print $5 }')
+    if [[ -z "$upstream" ]] || ! [[ "$upstream" =~ ^[A-Za-z0-9_.:-]+$ ]]; then
+      echo "No valid default-route interface" >&2
+      exit 1
+    fi
+    if /usr/bin/ufw status 2>/dev/null | /usr/bin/grep -q "Status: active"; then
+      /usr/bin/ufw allow in on ap0 to any port 67 proto udp comment 'omarchy hotspot DHCP' >/dev/null
+      /usr/bin/ufw allow in on ap0 to any port 53 comment 'omarchy hotspot DNS' >/dev/null
+      /usr/bin/ufw route allow in on ap0 out on "$upstream" comment 'omarchy hotspot forwarding' >/dev/null
+    fi
+    ;;
   *)
-    echo "Usage: $0 {add|del|up|down}" >&2
+    echo "Usage: $0 {add|del|up|down|firewall}" >&2
     exit 1
     ;;
 esac
@@ -116,8 +132,8 @@ echo "[*] Generando y validando política sudoers estricta..."
 TMP_SUDOERS="$(sudo mktemp /etc/sudoers.d/.hotspot.XXXXXX)"
 sudo chmod 0440 "$TMP_SUDOERS"
 
-printf '%s ALL=(ALL) NOPASSWD: %s add, %s del, %s up, %s down\n' \
-  "$TARGET_USER" "$ROOT_HELPER_DEST" "$ROOT_HELPER_DEST" "$ROOT_HELPER_DEST" "$ROOT_HELPER_DEST" | sudo tee "$TMP_SUDOERS" >/dev/null
+printf '%s ALL=(ALL) NOPASSWD: %s add, %s del, %s up, %s down, %s firewall\n' \
+  "$TARGET_USER" "$ROOT_HELPER_DEST" "$ROOT_HELPER_DEST" "$ROOT_HELPER_DEST" "$ROOT_HELPER_DEST" "$ROOT_HELPER_DEST" | sudo tee "$TMP_SUDOERS" >/dev/null
 
 if ! sudo visudo -cf "$TMP_SUDOERS"; then
   echo "Error: La política de sudoers generada no superó la validación de sintaxis de visudo." >&2
@@ -129,33 +145,9 @@ sudo chmod 0440 "$TMP_SUDOERS"
 sudo mv -f "$TMP_SUDOERS" "$SUDOERS_FILE"
 echo "[✓] Regla sudoers validada con visudo e instalada atómicamente en $SUDOERS_FILE"
 
-# 4b. Si ufw está activo, permitir DHCP/DNS y reenvío del hotspot.
-# Sin esto, los clientes se autentican pero nunca reciben IP (DHCP bloqueado).
-if command -v ufw >/dev/null 2>&1 && sudo ufw status 2>/dev/null | grep -q "Status: active"; then
-  echo "[*] ufw activo: abriendo DHCP/DNS/reenvío para el hotspot..."
-  AP_IFACE=""
-  for _iface in $(iw dev 2>/dev/null | awk '$1 == "Interface" { print $2 }'); do
-    _wiphy=$(iw dev "$_iface" info 2>/dev/null | awk '$1 == "wiphy" { print $2; exit }')
-    for _p in /sys/class/ieee80211/*; do
-      _b=$(basename "$_p")
-      if [[ "phy$_wiphy" == "$_b" ]] && iw phy "$_b" info 2>/dev/null | grep -Eq '^[[:space:]]+\* AP$'; then
-        AP_IFACE="$_iface"
-        break 2
-      fi
-    done
-  done
-  UP_IFACE=$(iw dev 2>/dev/null | awk '$1 == "Interface" && $2 ~ /^wl/ { print $2; exit }')
-  if [[ -n "$AP_IFACE" ]]; then
-    sudo ufw allow in on "$AP_IFACE" to any port 67 proto udp comment 'omarchy hotspot DHCP' 2>/dev/null || true
-    sudo ufw allow in on "$AP_IFACE" to any port 53 comment 'omarchy hotspot DNS' 2>/dev/null || true
-    if [[ -n "$UP_IFACE" && "$UP_IFACE" != "$AP_IFACE" ]]; then
-      sudo ufw route allow in on "$AP_IFACE" out on "$UP_IFACE" comment 'omarchy hotspot forwarding' 2>/dev/null || true
-    fi
-    echo "[✓] Reglas ufw del hotspot aplicadas sobre $AP_IFACE"
-  else
-    echo "[!] No se encontró interfaz con modo AP; omitiendo reglas ufw (ver README)" >&2
-  fi
-fi
+# UFW is configured at hotspot start by the root helper, after NetworkManager
+# creates the actual AP interface (usually ap0). Doing it here can mistakenly
+# target the physical station interface (wlo1) before ap0 exists.
 
 # 5. Asegurar permisos 0600 en directorio y archivo de configuración
 CONFIG_DIR="$TARGET_HOME/.config/omarchy"

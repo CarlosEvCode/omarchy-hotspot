@@ -669,6 +669,13 @@ cmd_start() {
   # Bring connection up on ap0
   nmcli connection up id "$PROFILE_NAME" >/dev/null
 
+  # ap0 is created dynamically, so configure UFW only after NetworkManager
+  # has brought the AP up. The privileged helper accepts no user-controlled
+  # interface name and derives the current default-route interface itself.
+  if [[ "$ap_iface" == "ap0" && -x "$AP_HELPER" ]]; then
+    sudo -n "$AP_HELPER" firewall >/dev/null 2>&1 || true
+  fi
+
   cmd_status
 }
 

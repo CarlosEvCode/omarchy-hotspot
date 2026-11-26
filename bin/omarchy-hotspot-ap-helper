@@ -40,8 +40,26 @@ case "${1:-}" in
   down)
     /usr/bin/ip link set ap0 down 2>/dev/null || true
     ;;
+  firewall)
+    # NetworkManager creates ap0 dynamically.  UFW rules installed against
+    # the physical Wi-Fi interface do not apply to this virtual AP.
+    if ! /usr/bin/ip link show ap0 >/dev/null 2>&1; then
+      echo "ap0 is not available" >&2
+      exit 1
+    fi
+    upstream=$(/usr/bin/ip route show default 2>/dev/null | /usr/bin/awk 'NR == 1 { print $5 }')
+    if [[ -z "$upstream" ]] || ! [[ "$upstream" =~ ^[A-Za-z0-9_.:-]+$ ]]; then
+      echo "No valid default-route interface" >&2
+      exit 1
+    fi
+    if /usr/bin/ufw status 2>/dev/null | /usr/bin/grep -q "Status: active"; then
+      /usr/bin/ufw allow in on ap0 to any port 67 proto udp comment 'omarchy hotspot DHCP' >/dev/null
+      /usr/bin/ufw allow in on ap0 to any port 53 comment 'omarchy hotspot DNS' >/dev/null
+      /usr/bin/ufw route allow in on ap0 out on "$upstream" comment 'omarchy hotspot forwarding' >/dev/null
+    fi
+    ;;
   *)
-    echo "Usage: $0 {add|del|up|down}" >&2
+    echo "Usage: $0 {add|del|up|down|firewall}" >&2
     exit 1
     ;;
 esac
